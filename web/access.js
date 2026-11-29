@@ -25,6 +25,7 @@ async function loadOwnerAccess() {
       : 'Local access mode. Owner sign-in is not enabled.';
     $('owner-sign-out').hidden = !result.enabled || !result.authenticated;
     window.ownerAccessEnabled = result.enabled;
+    await loadHouseholdSharing();
   } catch (error) {
     $('owner-access-status').textContent = error.message;
   }
@@ -109,3 +110,66 @@ window.addEventListener('pageshow', (event) => {
     window.location.reload();
   }
 });
+
+// Owner policy shares playlist contents, never profile history or Companion state.
+let householdStatusTimer = null;
+function showHouseholdSharing(result) {
+  clearTimeout(householdStatusTimer);
+  if (result.running && !$('settings-access').hidden)
+    householdStatusTimer = setTimeout(loadHouseholdSharing, 3000);
+  $('household-sharing-owner').hidden = result.can_manage === false;
+  $('household-sharing-enabled').checked = Boolean(result.enabled);
+  $('household-sharing-sync').hidden = !result.enabled;
+  $('household-sharing-status').textContent = result.running
+    ? 'Sharing playlists in the background. You can keep using Listweavarr.'
+    : result.enabled
+      ? 'Household sharing is enabled.'
+      : 'Household sharing is off.';
+  const report = result.report || {};
+  if (report.error) $('household-sharing-status').textContent = report.error;
+  const profiles = result.can_manage === false && report.name ? [report] : report.profiles || [];
+  $('household-sharing-results').innerHTML = profiles
+    .map(
+      (profile) =>
+        '<p><strong>' +
+        esc(profile.name) +
+        '</strong> | ' +
+        (profile.pending
+          ? esc(profile.message)
+          : `${profile.updated || 0} updated | ${profile.unchanged || 0} current | ${profile.unavailable || 0} unavailable` +
+            (profile.errors?.length
+              ? ' | ' +
+                esc(profile.errors.map((error) => error.title + ': ' + error.message).join(' '))
+              : '')) +
+        '</p>'
+    )
+    .join('');
+}
+async function loadHouseholdSharing() {
+  try {
+    const response = await fetch('/api/household-playlists', { cache: 'no-store' });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || 'Sharing status could not be checked.');
+    showHouseholdSharing(result);
+  } catch (error) {
+    $('household-sharing-status').textContent = error.message;
+  }
+}
+for (const [id, path] of [
+  ['household-sharing-save', 'settings'],
+  ['household-sharing-sync', 'sync'],
+]) {
+  $(id).onclick = (event) =>
+    accessAction(event.target, async () => {
+      $('household-sharing-status').textContent = 'Saving household sharing...';
+      try {
+        const result = await api('household-playlists/' + path, {
+          enabled: $('household-sharing-enabled').checked,
+        });
+        showHouseholdSharing(result);
+        if (result.enabled) setTimeout(loadHouseholdSharing, 3000);
+      } catch (error) {
+        $('household-sharing-status').textContent = error.message;
+      }
+    });
+}

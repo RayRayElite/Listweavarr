@@ -1333,6 +1333,24 @@ vm.runInContext(
   assert.equal(element('owner-plex-enable').hidden, true);
   assert.equal(vm.runInContext('window.verifiedOwnerAccount', context), null);
 
+  vm.runInContext(
+    `showHouseholdSharing({enabled:true,can_manage:true,running:false,report:{profiles:[{name:'Gregg <Home>',updated:3,unchanged:2,errors:[]},{name:'Pending',pending:true,message:'Sign in first'}]}})`,
+    context
+  );
+  assert.equal(element('household-sharing-enabled').checked, true);
+  assert.match(element('household-sharing-results').innerHTML, /Gregg &lt;Home&gt;/);
+  assert.match(element('household-sharing-results').innerHTML, /3 updated/);
+  vm.runInContext(
+    `showHouseholdSharing({enabled:true,can_manage:false,report:{name:'Gregg',user_id:'9',updated:2}})`,
+    context
+  );
+  assert.equal(element('household-sharing-owner').hidden, true);
+  assert.match(element('household-sharing-results').innerHTML, /2 updated/);
+  await vm.runInContext(
+    `api=async()=>{throw Error('Sharing needs Plex sign-in')};$('household-sharing-save').onclick({target:$('household-sharing-save')})`,
+    context
+  );
+  assert.equal(element('household-sharing-status').textContent, 'Sharing needs Plex sign-in');
   vm.runInContext(fs.readFileSync('web/notifications.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('web/calendar.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('web/navigation.js', 'utf8'), context);

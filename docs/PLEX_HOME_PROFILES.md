@@ -55,3 +55,38 @@ by signing in, choosing a profile or reading availability.
 
 No profile gate is enabled merely by installing an update. Enable explicitly in
 Settings > Access or through operator environment configuration.
+
+## Optional household Plex playlist sharing
+
+Under **Settings > Access > Household playlists**, the owner can opt in to sharing
+all movie/TV playlists on the connected Plex server. This includes playlists
+created directly in Plex. It shares their ordered contents, not the owner's
+watched flags, personal Listweavarr workspace, or Companion resume records.
+
+Each Home profile signs in to Listweavarr once (with its own PIN if protected)
+and connects the same Plex server. The verified profile/server credentials are
+then available for background publication. Profiles that have not authorized
+access are shown as pending; the owner cannot bypass their profile protection.
+Sync runs after profile sign-in, every 15 minutes while the app is running, and
+on **Sync playlists now**. The app can run locally or in Docker; no Plex client
+patch is needed for the copies to appear in each profile's Plex Playlists view.
+
+Copies are created with each recipient's server token. Metadata access is checked
+again with that token, so inaccessible items are excluded. Smart playlists become
+ordered snapshots of the owner's current results, not new smart-filter rules.
+Audio and photo playlists are outside this movie/TV feature.
+
+Updates keep each copied playlist ID. Only copy IDs recorded in the private
+`data/profiles/<profile-hash>/household-playlists.json` ledger may be changed.
+A matching title never grants ownership over a personal playlist. Copies with
+manual item/title edits are preserved and reported for review. Unconfirmed
+creation is not blindly retried, which prevents accidental duplicate playlists.
+Listweavarr-uploaded artwork is copied when the original playlist is linked to
+its saved list. Other Plex artwork uses Plex's normal composite fallback.
+
+Disabling sharing stops future updates; it does not delete copies. Removing an
+owner playlist also leaves previous household copies intact. Members removed
+from Plex Home are skipped on the next run. Their Plex library permissions
+remain enforced by Plex. A portable workspace backup does not transfer sharing
+credentials or adopt remote playlists on another installation; use a full private
+configuration backup to preserve these installation-specific ledgers.

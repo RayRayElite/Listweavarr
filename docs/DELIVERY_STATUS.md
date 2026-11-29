@@ -215,3 +215,26 @@ browser checks cover chooser/PIN rendering and a member's empty private workspac
 Validation for household access: 520 Python tests passed, plus main UI, search,
 calendar, smart-list and session-recovery checks. No live user profile was switched
 during development and no existing installation access mode was enabled.
+
+## November 29: Optional household Plex playlist sharing
+
+Settings > Access now offers an owner-controlled option to share all movie/TV
+playlists from the connected owner Plex account with verified Home profiles.
+Recipients authorize their own server access once; protected profiles are never
+switched without their normal sign-in/PIN. Copies use recipient credentials and
+exclude inaccessible media. Source changes sync after profile login, every
+15 minutes, or with Sync playlists now. Listweavarr-uploaded artwork follows
+linked playlists. Smart playlists are ordered snapshots; audio/photos are excluded.
+
+Copies retain their Plex playlist IDs during item/order updates. Watch history,
+Companion progress, and personal Listweavarr lists are not copied or reset.
+Personal edits, ambiguous creation and incomplete Plex reads fail safely. Turning
+off sharing stops updates and preserves existing copies. Current Home membership
+is revalidated for each run. Private per-profile ledgers keep background writes
+out of personal state files.
+
+Validation: 532 Python tests passed with an isolated installation configuration;
+UI, session recovery, runtime, Companion Home/bookmarks/sync checks passed. The
+Access layout was inspected in headless Chrome using fake household data with
+no page errors. Real household publication remains opt-in and needs live user
+acceptance; no real household sharing preference was enabled during development.

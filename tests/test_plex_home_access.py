@@ -285,6 +285,8 @@ class PlexHomeAccessTests(unittest.TestCase):
                         "/api/requests/create",
                         "/api/playlist-companion/pair",
                         "/api/backup/restore",
+                        "/api/household-playlists/settings",
+                        "/api/household-playlists/sync",
                     ):
                         with self.assertRaises(urllib.error.HTTPError) as error:
                             read(path, {})

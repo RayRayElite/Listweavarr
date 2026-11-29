@@ -845,6 +845,38 @@
             </button>
             <p id="owner-plex-id-result" class="footnote" role="status"></p>
             <button id="owner-sign-out" class="secondary" hidden>Sign out of this browser</button>
+            <section class="household-playlist-sharing" aria-labelledby="household-sharing-heading">
+              <h3 id="household-sharing-heading">Household playlists</h3>
+              <p class="muted">
+                Share all of the owner's movie and TV playlists on the connected Plex server. Each
+                Home profile gets its own copy and keeps its own watched history and resume
+                position. A profile must sign in to Listweavarr and connect its Plex server once
+                before it can receive copies. Only media that Plex allows that profile to access is
+                included.
+              </p>
+              <div id="household-sharing-owner">
+                <label class="inline-check"
+                  ><input type="checkbox" id="household-sharing-enabled" /> Share all owner Plex
+                  playlists with my household</label
+                >
+                <div class="workflow-buttons">
+                  <button id="household-sharing-save" class="primary" type="button">
+                    Save sharing preference
+                  </button>
+                  <button id="household-sharing-sync" class="secondary" type="button">
+                    Sync playlists now
+                  </button>
+                </div>
+              </div>
+              <p id="household-sharing-status" class="muted" role="status"></p>
+              <div id="household-sharing-results"></div>
+              <p class="footnote">
+                Copies refresh after profile sign-in and every 15 minutes while Listweavarr runs.
+                Smart playlists are shared as ordered snapshots. Disabling sharing stops updates and
+                leaves existing copies intact. Personal edits to a copy are preserved and reported
+                instead of overwritten.
+              </p>
+            </section>
             <p class="footnote">
               For remote access, use HTTPS and configure LISTWEAVARR_PUBLIC_URL to match the public
               origin. Read the

@@ -249,3 +249,14 @@ unknown routes are owner-only. Never add a fallback to the owner's Plex token
 when profile resource discovery fails. Never use a name or browser-supplied ID
 as proof of identity. See `tests/test_plex_home_access.py` and
 [profile behavior](PLEX_HOME_PROFILES.md).
+
+### Household Plex playlist publication
+
+`household_playlists.py` reads ordered source snapshots, validates recipient media
+access, and creates or updates only recorded recipient copy IDs. Updates use
+Plex playlist entry IDs and retain the playlist ID for Companion continuity.
+`app.py:household_sync` verifies current Plex Home membership, reads previously
+authorized member server credentials, serializes checkpoint writes, and schedules
+background runs. `web/access.js` exposes the owner policy and per-profile results.
+`tests/test_household_playlists.py` supplies a fake Plex transport to check access,
+ordering, duplicate occurrences, conflicts, failed writes and workspace isolation.

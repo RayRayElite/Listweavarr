@@ -51,6 +51,7 @@ import list_sharing
 import list_updates
 import plex_publications
 import plex_collections
+import household_playlists
 import playlist_artwork
 import playlist_progress
 import text_list_builder
@@ -555,6 +556,16 @@ def start_background_tasks():
         target=run, daemon=True, name="Listweavarr-status-notifications"
     ).start()
 
+    def household_checks():
+        stop = threading.Event()
+        while not stop.wait(900):
+            queue_household_sync()
+
+    threading.Thread(
+        target=household_checks, daemon=True, name="Listweavarr-household-checks"
+    ).start()
+    queue_household_sync()
+
     def source_checks():
         stop = threading.Event()
         while not stop.wait(30):
@@ -834,8 +845,218 @@ def prepare_profile_workspace(identity):
             latest = read_state()
             if selected:
                 latest["settings"]["plex"] = selected
+            if profile_workspace.member():
+                latest["household_profile"] = {
+                    key: identity[key] for key in ("account_id", "user_id", "name")
+                }
             save_state(latest)
         return bool(selected)
+
+
+HOUSEHOLD_SYNC_LOCK = threading.Lock()
+
+
+def household_policy():
+    return snapshot_cache.read(
+        DATA / "state.json", {}, fields=("household_playlist_sharing",)
+    ).get("household_playlist_sharing", {})
+
+
+def household_status():
+    policy = household_policy()
+    report = snapshot_cache.read(DATA / "household-playlists.json", {}).get(
+        "report", {}
+    )
+    if profile_workspace.member():
+        profile = profile_workspace.identity()
+        report = next(
+            (
+                row
+                for row in report.get("profiles", [])
+                if row.get("user_id") == profile["user_id"]
+            ),
+            {},
+        )
+    return {
+        "enabled": bool(policy.get("enabled")),
+        "running": HOUSEHOLD_SYNC_LOCK.locked(),
+        "report": report,
+        "can_manage": not profile_workspace.member(),
+    }
+
+
+def household_sync():
+    """Share only to previously verified Home profiles, using their own server tokens.
+
+    The owner can authorize publication, but cannot bypass another Home profile's
+    PIN. A recipient becomes eligible after its first successful app sign-in.
+    Playlist data is shared; watched fields and Companion bookmarks are never read
+    or written here. Only a small private ledger accompanies each member workspace.
+    """
+    if not HOUSEHOLD_SYNC_LOCK.acquire(blocking=False):
+        return
+    try:
+        with profile_workspace.use(None):
+            with LOCK:
+                root = read_state()
+        policy = root.get("household_playlist_sharing", {})
+        if (
+            not policy.get("enabled")
+            or not OWNER.plex_id
+            or policy.get("account_id") != OWNER.plex_id
+        ):
+            return
+        cfg = root.get("settings", {}).get("plex", {})
+        if not cfg or cfg.get("server_id") != policy.get("server_id"):
+            raise ValueError("Household Plex server changed. Review sharing settings.")
+        record = {"client_id": root.get("plex_auth", {}).get("client_id")}
+        roster = PLEX_OWNER_LOGIN.home(
+            OWNER, record, root.get("plex_auth", {}).get("token"), plex_owner_request
+        )["profiles"]
+        machine, sources = household_playlists.snapshot(cfg, remote)
+        if machine != policy["server_id"]:
+            raise ValueError("Household server identity changed.")
+        posters = {
+            str(
+                (entry.get("playlist") or {}).get("key")
+            ): saved_lists.publication_poster(entry)
+            for entry in root.get("lists", [])
+            if (entry.get("playlist") or {}).get("server") == cfg["url"]
+        }
+        # A Listweavarr publication can replace its Plex ID. Retain the shared
+        # copy identity through that replacement instead of creating duplicates.
+        origins = {
+            str((entry.get("playlist") or {}).get("key")): "list:" + entry["id"]
+            for entry in root.get("lists", [])
+            if (entry.get("playlist") or {}).get("server") == cfg["url"]
+        }
+        for source in sources:
+            if source["key"] in origins:
+                source["origin"] = origins[source["key"]]
+        results = []
+        for user in roster:
+            if user["id"] == OWNER.plex_id:
+                continue
+            identity = {
+                "role": "member",
+                "account_id": OWNER.plex_id,
+                "user_id": user["id"],
+            }
+            with profile_workspace.use(identity):
+                path = profile_workspace.directory(DATA) / "state.json"
+            member = snapshot_cache.read(path, {})
+            verified = member.get("household_profile", {})
+            target_cfg = member.get("settings", {}).get("plex", {})
+            if (
+                verified.get("account_id") != OWNER.plex_id
+                or verified.get("user_id") != user["id"]
+                or target_cfg.get("server_id") != machine
+                or target_cfg.get("key") == cfg.get("key")
+            ):
+                results.append(
+                    {
+                        "user_id": user["id"],
+                        "name": user["name"],
+                        "pending": True,
+                        "message": "Sign in with this profile and connect its Plex server once to authorize sharing.",
+                    }
+                )
+                continue
+            ledger_path = path.parent / "household-playlists.json"
+            ledger = snapshot_cache.read(ledger_path, {})
+
+            def guard():
+                if household_policy() != policy:
+                    raise ValueError("Household sharing settings changed.")
+                latest_cfg = (
+                    snapshot_cache.read(path, {}, fields=("settings",))
+                    .get("settings", {})
+                    .get("plex", {})
+                )
+                if latest_cfg != target_cfg:
+                    raise ValueError("Recipient Plex connection changed.")
+
+            def checkpoint():
+                with LOCK:
+                    guard()
+                    # Keep sync bookkeeping out of the potentially large personal workspace.
+                    # Never rewrite another profile's lists/history during background publication.
+                    temp = ledger_path.with_suffix(".tmp")
+                    temp.write_text(json.dumps(ledger, indent=2), encoding="utf-8")
+                    temp.replace(ledger_path)
+
+            def recipient_remote(*args, **kwargs):
+                guard()
+                return remote(*args, **kwargs)
+
+            def poster(source, target, target_settings, upload):
+                image = posters.get(source["key"])
+                if not image:
+                    return ""
+                if upload:
+                    upload_playlist_poster(target["key"], image, target_settings)
+                return household_playlists.digest(image)
+
+            try:
+                outcome = household_playlists.sync(
+                    machine,
+                    sources,
+                    target_cfg,
+                    recipient_remote,
+                    ledger,
+                    checkpoint,
+                    poster,
+                )
+            except (ValueError, OSError):
+                # One expired/revoked profile connection must not block other members.
+                outcome = {
+                    "errors": [
+                        {
+                            "title": "Plex connection",
+                            "message": "Reconnect this profile's Plex server and retry.",
+                        }
+                    ]
+                }
+
+            results.append(dict(outcome, user_id=user["id"], name=user["name"]))
+        report = {
+            "checked_at": time.time(),
+            "profiles": results,
+            "source_count": len(sources),
+        }
+        with LOCK:
+            guard_policy = household_policy()
+            if guard_policy == policy:
+                path = DATA / "household-playlists.json"
+                temp = path.with_suffix(".tmp")
+                temp.write_text(json.dumps({"report": report}), encoding="utf-8")
+                temp.replace(path)
+    except Exception:
+        # Never expose tokens/provider exception text or break profile sign-in.
+        with LOCK:
+            path = DATA / "household-playlists.json"
+            temp = path.with_suffix(".tmp")
+            temp.write_text(
+                json.dumps(
+                    {
+                        "report": {
+                            "checked_at": time.time(),
+                            "error": "Household sync could not finish. Check the owner Plex connection and retry.",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            temp.replace(path)
+    finally:
+        HOUSEHOLD_SYNC_LOCK.release()
+
+
+def queue_household_sync():
+    if household_policy().get("enabled"):
+        threading.Thread(
+            target=household_sync, daemon=True, name="Listweavarr-household-playlists"
+        ).start()
 
 
 def read_state():
@@ -3022,6 +3243,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(
                     {"error": "Sign in to continue.", "code": "auth_required"}, 401
                 )
+        if self.path == "/api/household-playlists":
+            return self.respond(household_status())
         if self.path.startswith("/api/artwork/"):
             key = self.path[len("/api/artwork/") :]
             image = artwork_cache.get(key)
@@ -3246,6 +3469,7 @@ class Handler(BaseHTTPRequestHandler):
                         plex_owner_request,
                     )
                     ready = prepare_profile_workspace(identity)
+                    queue_household_sync()
                     OWNER.logout(self.headers.get("Cookie"))
                     return self.respond(
                         {"ok": True, "needs_server": not ready},
@@ -3332,6 +3556,42 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 raise ValueError("Request too large.")
             body = json.loads(self.rfile.read(length))
+            if self.path == "/api/household-playlists/settings":
+                enabled = body.get("enabled")
+                if not isinstance(enabled, bool):
+                    raise ValueError(
+                        "Choose whether household playlist sharing is enabled."
+                    )
+                if enabled:
+                    if not OWNER.plex_id:
+                        raise ValueError("Enable Plex household sign-in first.")
+                    with LOCK:
+                        root = read_state()
+                    auth = root.get("plex_auth", {})
+                    record = {"client_id": auth.get("client_id")}
+                    PLEX_OWNER_LOGIN.home(
+                        OWNER, record, auth.get("token"), plex_owner_request
+                    )
+                    server_id = (
+                        root.get("settings", {}).get("plex", {}).get("server_id")
+                    )
+                    if not server_id:
+                        raise ValueError("Connect the household Plex server first.")
+                with LOCK:
+                    root = read_state()
+                    root["household_playlist_sharing"] = {
+                        "enabled": enabled,
+                        "account_id": OWNER.plex_id,
+                        "server_id": server_id if enabled else "",
+                        "revision": secrets.token_hex(8),
+                    }
+                    save_state(root)
+                if enabled:
+                    queue_household_sync()
+                return self.respond(household_status())
+            if self.path == "/api/household-playlists/sync":
+                queue_household_sync()
+                return self.respond(household_status())
             if self.path == "/api/owner/plex-enable":
                 if OWNER.enabled:
                     raise ValueError(
