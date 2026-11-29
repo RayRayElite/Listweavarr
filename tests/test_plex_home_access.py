@@ -429,6 +429,15 @@ class HouseholdHTTPFlowTests(unittest.TestCase):
                     )
 
                 try:
+                    # Access setup is installation-wide, never dependent on a selected list.
+                    empty = dict(root, lists=[])
+                    app.save_state(empty, backup=False)
+                    with send("/api/owner/plex-account", {}) as response:
+                        account = json.load(response)
+                        self.assertEqual(account, {"id": "42", "account": "Owner"})
+                    self.assertFalse(app.OWNER.enabled)
+                    self.assertFalse((Path(folder) / "owner-plex-id").exists())
+                    app.save_state(root, backup=False)
                     with self.assertRaises(urllib.error.HTTPError) as error:
                         send("/api/owner/plex-enable", {"account_id": "99"})
                     self.assertEqual(error.exception.code, 400)
