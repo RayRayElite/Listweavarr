@@ -3,6 +3,8 @@
 import copy
 import json
 import tempfile
+import threading
+import urllib.request
 import unittest
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -213,6 +215,107 @@ class HouseholdPlaylistTests(unittest.TestCase):
         self.plex.allowed = set()
         self.assertEqual(self.run_sync()["unavailable"], 1)
         self.assertFalse(self.plex.playlists)
+
+    def test_legacy_connection_identity_is_verified_without_replacing_credentials(self):
+        root = {
+            "settings": {
+                "plex": {
+                    "url": "http://plex",
+                    "key": "existing-key",
+                    "server_name": "Home",
+                }
+            },
+            "plex_auth": {"token": "account"},
+        }
+        before = copy.deepcopy(root)
+        with patch.object(
+            app,
+            "remote",
+            return_value=ET.Element("MediaContainer", machineIdentifier="machine"),
+        ), patch.object(
+            app, "plex_servers", return_value=[{"clientIdentifier": "machine"}]
+        ):
+            self.assertEqual(app.connected_plex_server_id(root), "machine")
+        self.assertEqual(root, before)
+
+    def test_legacy_connection_does_not_adopt_another_accounts_server(self):
+        root = {"settings": {"plex": {"url": "http://plex", "key": "existing-key"}}}
+        with patch.object(
+            app,
+            "remote",
+            return_value=ET.Element("MediaContainer", machineIdentifier="machine"),
+        ), patch.object(
+            app, "plex_servers", return_value=[{"clientIdentifier": "different"}]
+        ):
+            with self.assertRaisesRegex(ValueError, "not available"):
+                app.connected_plex_server_id(root)
+        root["settings"]["plex"]["server_id"] = "previous"
+        with patch.object(
+            app,
+            "remote",
+            return_value=ET.Element("MediaContainer", machineIdentifier="machine"),
+        ):
+            with self.assertRaisesRegex(ValueError, "different server"):
+                app.connected_plex_server_id(root)
+
+    def test_sharing_preference_migrates_legacy_connection_over_http(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            app, "DATA", Path(folder)
+        ), patch.object(
+            app, "OWNER", owner_access.OwnerAccess(Path(folder), plex_id="42")
+        ):
+            root = {
+                "settings": {
+                    "plex": {
+                        "url": "http://plex",
+                        "key": "existing-key",
+                        "server_name": "Home",
+                    }
+                },
+                "lists": [],
+                "plex_auth": {"token": "master", "client_id": "client"},
+            }
+            app.save_state(root, backup=False)
+            cookie = owner_access.cookie_header(app.OWNER.issue()).split(";", 1)[0]
+            server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                with patch.object(
+                    app.PLEX_OWNER_LOGIN, "home", return_value={"profiles": []}
+                ), patch.object(
+                    app,
+                    "remote",
+                    return_value=ET.Element(
+                        "MediaContainer", machineIdentifier="machine"
+                    ),
+                ), patch.object(
+                    app, "plex_servers", return_value=[{"clientIdentifier": "machine"}]
+                ), patch.object(
+                    app, "queue_household_sync"
+                ) as queue:
+                    request = urllib.request.Request(
+                        f"http://127.0.0.1:{server.server_port}/api/household-playlists/settings",
+                        data=b'{"enabled":true}',
+                        headers={
+                            "Host": "127.0.0.1:8765",
+                            "Origin": "http://127.0.0.1:8765",
+                            "Content-Type": "application/json",
+                            "X-Listweavarr-Token": app.SESSION,
+                            "Cookie": cookie,
+                        },
+                    )
+                    with urllib.request.urlopen(request) as response:
+                        self.assertTrue(json.load(response)["enabled"])
+                    queue.assert_called_once()
+                saved = app.read_state()
+                self.assertEqual(saved["settings"]["plex"]["server_id"], "machine")
+                self.assertEqual(saved["settings"]["plex"]["key"], "existing-key")
+                self.assertEqual(
+                    saved["household_playlist_sharing"]["server_id"], "machine"
+                )
+            finally:
+                server.shutdown()
+                server.server_close()
 
     def test_disabled_runner_has_no_network_or_mutations(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(

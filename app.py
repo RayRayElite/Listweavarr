@@ -825,6 +825,36 @@ def connect_plex_server(state, server_id, override=""):
     )
 
 
+def connected_plex_server_id(state):
+    """Resolve older saved connections without trusting a missing/stale local ID.
+
+    Verify both the configured server and the signed-in account's resources before
+    adopting its identity. This migrates connection metadata, never credentials.
+    """
+    cfg = state.get("settings", {}).get("plex", {})
+    if not cfg.get("url") or not cfg.get("key"):
+        raise ValueError("Connect the household Plex server under Connections first.")
+    machine = remote(cfg["url"], "/", cfg["key"], plex=True, timeout=10).get(
+        "machineIdentifier"
+    )
+    if not machine or not re.fullmatch(r"[A-Za-z0-9_-]+", machine):
+        raise ValueError(
+            "The connected Plex server did not return a valid identity. Test its connection and retry."
+        )
+    if cfg.get("server_id") and cfg["server_id"] != machine:
+        raise ValueError(
+            "The saved Plex connection now points to a different server. Select the intended server under Connections first."
+        )
+    if not any(
+        row.get("clientIdentifier") == machine
+        for row in plex_servers(state, private=True)
+    ):
+        raise ValueError(
+            "The connected server is not available to the signed-in household Plex account. Select its server under Connections first."
+        )
+    return machine
+
+
 def prepare_profile_workspace(identity):
     """Reuse server choice with a verified profile-specific server token only."""
     root = snapshot_cache.read(
@@ -3572,13 +3602,18 @@ class Handler(BaseHTTPRequestHandler):
                     PLEX_OWNER_LOGIN.home(
                         OWNER, record, auth.get("token"), plex_owner_request
                     )
-                    server_id = (
-                        root.get("settings", {}).get("plex", {}).get("server_id")
+                    previous_cfg = copy.deepcopy(
+                        root.get("settings", {}).get("plex", {})
                     )
-                    if not server_id:
-                        raise ValueError("Connect the household Plex server first.")
+                    server_id = connected_plex_server_id(root)
                 with LOCK:
                     root = read_state()
+                    if enabled:
+                        if root.get("settings", {}).get("plex", {}) != previous_cfg:
+                            raise ValueError(
+                                "The Plex connection changed while verifying sharing. Retry with the current connection."
+                            )
+                        root["settings"]["plex"]["server_id"] = server_id
                     root["household_playlist_sharing"] = {
                         "enabled": enabled,
                         "account_id": OWNER.plex_id,
